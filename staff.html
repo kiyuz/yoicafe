@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YOI CAFÉ Staff</title>
+<style>
+:root{--a:#40372F;--c:#FAF7F0;--l:#D4C7B4}
+*{box-sizing:border-box}
+body{margin:0;background:#F2E0CF;color:#3c3c3c;font:15px/1.6 Arial,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font:24px Georgia,serif;color:var(--a);text-align:center}
+.card{background:var(--c);border:1px solid var(--l);border-radius:18px;padding:16px;margin:12px 0}
+input,button{font:inherit;border-radius:99px;padding:9px 16px;border:1px solid var(--a)}
+input{width:100%;margin:5px 0;background:#fff}
+button{background:#fff;color:var(--a);cursor:pointer;margin:4px 4px 0 0}
+button.on{background:var(--a);color:#fff}
+.r{display:flex;justify-content:space-between;gap:10px}
+img{max-width:100%;max-height:320px;display:block;margin-top:8px}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>YOI CAFÉ Staff</h1>
+<div id="login" class="card">
+<input id="em" type="email" placeholder="Staff email" autocomplete="username">
+<input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+<button class="on" id="in">Log in</button><p id="err"></p>
+</div>
+<div id="app" hidden>
+<button id="out">Log out</button>
+<div><button id="t1" class="on">Orders</button><button id="t2">History</button><button id="t3">Stock</button></div>
+<div id="list"></div><div id="past" hidden></div><div id="stk" hidden></div>
+</div>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+firebase.initializeApp({apiKey:"AIzaSyCgDJRl1qQjP1qZX-HpdEEzWu5tqURgmCc",authDomain:"savore-7b891.firebaseapp.com",projectId:"savore-7b891",storageBucket:"savore-7b891.firebasestorage.app",messagingSenderId:"397412234649",appId:"1:397412234649:web:0527d5d8b6f2085c718f08"});
+const auth=firebase.auth(),DB=firebase.firestore(),$=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const rm=v=>"RM "+(+v||0).toFixed(2);
+let unsub,unsubH,unsubS,AC,seen=null,orders=[],outs={};
+const M={'Matcha':[['Classic Matcha Latte','Ceremonial-grade matcha with creamy milk.','7.90','matcha'],['Matcha Strawberry Latte','Fresh strawberry layered with creamy matcha.','8.90','strawberry'],['Iced Cloud Matcha Latte','Matcha under a fluffy blue cloud foam.','10.00','cloud'],['Matcha Oreo Latte','Iced matcha latte over crushed Oreo.','6.50','spmatcha']],
+'Strawberry':[['Strawberry Latte','Sweet strawberry blended with creamy milk.','6.90','strawlatte'],['Strawberry Oreo Latte','Strawberry milk swirled with crushed Oreo.','7.50','spstraw']],
+'Coffee':[['Iced Spanish Latte','Sweetened espresso and milk with a cream cheese layer.','8.90','spanish'],['Iced Latte','Espresso and smooth milk over ice.','7.50','latte'],['Iced Dalgona Coffee','Milk coffee crowned with whipped coffee foam.','7.90','dalgona'],['Iced Coffee Strawberry Latte','Strawberry, milk and coffee in layers.','8.90','coffstraw'],['Iced Mocha Latte','A gentle choice if you are not a coffee lover.','7.00','spmocha']]};
+const STOCKMENU=Object.entries(M).map(([k,v])=>[k,v.map(x=>[x[0],x[0]])]);
+
+function ding(){try{[880,1320].forEach((f,i)=>{const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime+i*.25;o.frequency.value=f;g.gain.setValueAtTime(.3,t);g.gain.exponentialRampToValueAtTime(.001,t+.5);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+.5)})}catch(_){}}
+document.addEventListener("pointerdown",()=>{try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(_){}});
+
+function card(o){
+  const b=(label,n)=>`<button data-id="${esc(o.id)}" data-s="${n}" class="${o.status==n?"on":""}">${label}</button>`;
+  const L=Object.entries(o.items||{});
+  return `<div class="card"><div class="r"><b>#${esc(o.no)} · ${esc(o.who)}</b><span>${esc(new Date(o.ts).toLocaleString("en-MY"))}</span></div><hr>
+  ${L.map(([n,v])=>`<div class="r"><span>${esc(v.q)}× ${esc(n)}</span><span>${rm(v.p*v.q)}</span></div>`).join("")}
+  <div class="r"><b>Total (Cash)</b><b>${rm(L.reduce((a,[,v])=>a+v.p*v.q,0))}</b></div>
+  ${o.done?"<p>✓ Done</p>":b("Preparing",2)+b("Ready",3)+`<button data-id="${esc(o.id)}" data-done="1">Done ✓</button><button data-id="${esc(o.id)}" data-del="1">Remove</button>`}</div>`;
+}
+
+auth.onAuthStateChanged(u=>{
+  const ok=!!u&&!u.isAnonymous;
+  $("login").hidden=ok;$("app").hidden=!ok;
+  if(unsub){unsub();unsub=null}if(unsubH){unsubH();unsubH=null}if(unsubS){unsubS();unsubS=null}seen=null;$("list").innerHTML=$("past").innerHTML="";
+  if(!ok)return;
+  unsub=DB.collection("yoi_orders").orderBy("ts","desc").limit(100).onSnapshot(q=>{
+    orders=q.docs.map(d=>Object.assign(d.data(),{id:d.id}));
+    if(seen&&orders.some(o=>!seen.has(o.id)))ding();
+    seen=new Set(orders.map(o=>o.id));
+    $("list").innerHTML=orders.filter(o=>!o.done).map(card).join("")||'<div class="card">No orders yet ♡</div>';
+    $("past").innerHTML=orders.filter(o=>o.done).map(card).join("")||'<div class="card">No history yet ♡</div>';
+  },e=>$("list").innerHTML=`<div class="card">Cannot read orders (${esc(e.code)}). Check your Firestore rules.</div>`);
+  unsubS=DB.doc("yoi_stock/out").onSnapshot(d=>{outs=d.exists?(d.data()||{}):{};renderStock()},e=>{$("stk").innerHTML=`<div class="card">Cannot read the stock list (${esc(e.code)}). Check your Firestore rules.</div>`});
+});
+function tab(n){$("list").hidden=n!=0;$("past").hidden=n!=1;$("stk").hidden=n!=2;["t1","t2","t3"].forEach((id,i)=>$(id).className=i==n?"on":"")}
+$("t1").onclick=()=>tab(0);$("t2").onclick=()=>tab(1);$("t3").onclick=()=>tab(2);
+function renderStock(){
+  const n=Object.keys(outs).filter(k=>outs[k]===true).length;
+  $("stk").innerHTML=`<div class="card"><p style="margin:0 0 8px">Tap an item to mark it <b>sold out</b> on the website. Tap it again to put it back. Customers see the change straight away.</p><div class="r"><span>${n?n+" item"+(n>1?"s":"")+" sold out":"Everything is in stock"}</span><button id="clrout">All in stock</button></div></div>`+
+  STOCKMENU.map(([sec,items])=>`<div class="card"><b>${esc(sec)}</b>${items.map(([id,nm])=>`<div class="r" style="align-items:center;margin-top:8px"><span>${esc(nm)}</span><button data-out="${esc(id)}" class="${outs[id]===true?"on":""}">${outs[id]===true?"Sold out":"In stock"}</button></div>`).join("")}</div>`).join("")}
+$("stk").onclick=e=>{const b=e.target.closest("button");if(!b)return;const f=err=>alert("Could not save: "+err.code);
+  if(b.id=="clrout"){DB.doc("yoi_stock/out").set({}).catch(f);return}
+  const id=b.dataset.out;if(!id)return;b.disabled=true;DB.doc("yoi_stock/out").set({[id]:outs[id]!==true},{merge:true}).catch(f)};
+
+$("in").onclick=()=>auth.signInWithEmailAndPassword($("em").value.trim(),$("pw").value).then(()=>$("err").textContent="").catch(e=>$("err").textContent="Login failed: "+e.code);
+$("out").onclick=()=>auth.signOut();
+const fail=e=>alert("Could not save: "+e.code);
+let sure;
+$("list").onclick=e=>{
+  const t=e.target.closest("button");if(!t)return;
+  const ref=DB.doc("yoi_orders/"+t.dataset.id);
+  if(t.dataset.done){ref.update({done:true}).catch(fail);return}
+  if(t.dataset.del){
+    if(sure!==t.dataset.id){sure=t.dataset.id;t.textContent="Tap again to remove";return}
+    ref.delete().catch(fail);return;
+  }
+  ref.update({status:+t.dataset.s}).catch(fail);
+};
+</script></body></html>
